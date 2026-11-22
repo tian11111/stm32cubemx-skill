@@ -22,4 +22,6 @@ You need STM32CubeMX, Python 3 and the target's local firmware package; a compat
 
 ## Usage and verification
 
+Use interactive `-i` for configuration changes and readback. Use quiet `-q` for the fixed F103 fixture generation and Debug build, with an executable capability check in `doctor.py --check-quiet`. See the [F103 fixture instructions](references/f103-fixture.md).
+
 Start with [SKILL.md](SKILL.md) and the target project's actual `.ioc` and generated files. Back up the project and first work in a temporary copy. Read back changes, inspect the complete log and generated files, and review differences before applying them to the original; see the [verification workflow](references/verification.md). The controller does not isolate network access, undo file changes or validate hardware. Interactive behavior has been tested on Windows with CubeMX 6.18.1; verify the command and response formats before using another version. Run the repository tests with `python -m unittest discover -s tests -v`; they do not replace generation, build or hardware checks.

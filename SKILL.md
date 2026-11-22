@@ -16,7 +16,7 @@ description: "Use when STM32 work may change CubeMX-managed pins, peripheral ini
 
 需要快照、生成后检查或恢复副本时，使用[验收工作流](references/verification.md)；外设具体核对项见[外设检查清单](references/peripherals.md)。这些工具不会自动覆盖原工程。
 
-需要复用本机已生成的 `FixedF103Patched` 基线时，可使用 [prepare_fixture.py](scripts/prepare_fixture.py) 复制基线与固件包并核对 SHA-256；没有基线而需重建该示例时，可使用 [bootstrap_fixture.py](scripts/bootstrap_fixture.py) 和已准备的 CubeMX 交互启动配置。两者仅用于该 F103 验证示例，不是任意工程生成器；前置条件、命令及首次生成限制见 [F103 示例准备](references/f103-fixture.md)。
+需要复用本机已生成的 `FixedF103Patched` 基线时，可用 [prepare_fixture.py](scripts/prepare_fixture.py) 复制基线与固件包并核对 SHA-256。修改配置、回读或排查单条命令时使用 `-i` 交互驱动。只需从固定配置生成 F103 示例并编译时，使用 [quiet_fixture.py](scripts/quiet_fixture.py) 的 `-q` 路径。重建命令、环境探测及生成器限制见 [F103 示例准备](references/f103-fixture.md)。
 
 ## 任务输入与报告
 - 按任务收集 MCU 或板卡、工程路径、期望更改、目标工具链和离线约束；已有工程以实际 `.ioc` 和文件为准。缺少影响操作的必要信息时先确认。

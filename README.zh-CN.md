@@ -32,7 +32,7 @@ git clone https://github.com/tian11111/stm32cubemx-skill.git "$env:USERPROFILE\.
 
 Windows 用户可参考[实验性离线启动方案](references/offline-windows.md)。它需要自行准备独立的应用副本和目录权限，不能保证完整文件隔离；仓库不包含已经配置好的 CubeMX 运行副本。
 
-生成后的显式验收、快照和构建检查见[验收工作流](references/verification.md)；TIM、I2C、USART 等场景的注意事项见[外设检查清单](references/peripherals.md)。`doctor.py` 是只读环境探测，不会自动安装工具或启动 CubeMX。
+生成后的显式验收、快照和构建检查见[验收工作流](references/verification.md)；TIM、I2C、USART 等场景的注意事项见[外设检查清单](references/peripherals.md)。`doctor.py` 默认只探测环境，显式指定 `--check-quiet` 时才启动 CubeMX 验证 `-q`。
 
 ## F103 示例的固件路径
 
@@ -44,7 +44,7 @@ python scripts/prepare_fixture.py --baseline '<生成基线目录>' --firmware '
 
 脚本校验版本、必要文件和基线中的相对路径，并复制文件到固定的 `output/FixedF103Patched` 与 `firmware-f1` 布局。它不会修改输入目录或启动 CubeMX；完整使用和限制见[探针记录](references/probe-record.md)。
 
-没有现成基线时，可按 [F103 示例准备](references/f103-fixture.md)使用本机固件和已准备的 CubeMX 交互环境从零重建。原版 6.18.1 首次生成存在已观察到的路径问题，脚本会在错误或缺文件时停止，不会修改 CubeMX 安装或自动修补。
+没有现成基线时，需逐条核对配置或排错可用交互式 `-i`，只需生成固定示例和编译可用安静模式 `-q`。两条路径的命令和 6.18.1 首次生成的已知限制见 [F103 示例准备](references/f103-fixture.md)。
 
 在 Windows 和 CubeMX 6.18.1 的本机测试中，该布局通过加载、修改、重生成和验收。此前偶发的 `0xC0000008` 在 3 次版本查询、3 次重生成和 8 次带退出诊断的重生成中未再复现，**原因尚未确定**；这些通过结果不能排除偶发问题。相关生成验证使用了临时生成器路径修正，不代表未修改的 CubeMX 在所有机器上均可首次生成成功。
 
