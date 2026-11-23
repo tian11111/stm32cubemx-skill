@@ -30,12 +30,16 @@ description: "Use when STM32 work may change CubeMX-managed pins, peripheral ini
 
 ## 真实验证的闭环
 1. 将现有工程复制到临时目录，记录生成前的文件清单和哈希。根据需求确认目标资源的当前用途及冲突，不要假定引脚或外设空闲。
-2. **在同一次 CubeMX 会话**加载副本并核对器件，先查询目标资源的当前配置、可用功能或模式，再按需求设置并回读；相关引脚、时钟、DMA 和中断按实际改动一并核对。CLI 命令或参数不确定时先查当前版本的帮助，必要时可使用 CubeMX 界面完成整个修改和生成，不要猜测或照搬其他芯片的值。无法确认设置或回读时停止并报告，不要声称同步完成。
-3. 逐项确认成功后在该会话生成（CLI 使用 `project generate`），不要重新加载旧 `.ioc`。对比前后引脚 CSV，核对生成 `.ioc` 和对应 C 源码；比较新增、删除、修改的文件、用户代码及构建引用，检查无关配置是否变化。必要时在临时工程中用现有工具链构建。
-4. 审阅差异后再依据用户授权处理实际工程；临时副本生成成功不代表空目录首次生成或实板行为已验证。
+2. 先对照副本记录的 CubeMX 和数据库版本。若出现迁移选择，按任务授权在界面选择，并检查迁移差异。**在同一次 CubeMX 会话**加载副本并核对器件，先查询目标资源的当前配置、可用功能或模式，再设置并回读。核对相关引脚、时钟、DMA 和中断。命令不确定时先查当前版本帮助，必要时使用界面。无法确认设置或回读时停止。
+3. 逐项确认成功后在该会话生成（CLI 使用 `project generate`），不要重新加载旧 `.ioc`。对比前后引脚 CSV，核对生成 `.ioc` 和对应 C 源码；比较新增、删除、修改的文件、用户代码及构建引用。迁移或 NVIC 警告后保存的配置也需要验收，分别核对版本变化和外设配置。
+4. 有可用工具链时构建副本并检查目标产物。依据差异、构建结果和用户授权决定是否同步。无法构建时记录原因。
+
+CubeMX 6.18.1 的 F1 和 F4 实测中，`NVIC.ForceEnableDMAVector=true` 时，关闭 DMA IRQ 后直接保存也会重新打开它。F4 改 PA5 后，IRQ 在保存前即已打开。按[强制 DMA 中断的检查步骤](references/verification.md#强制-dma-中断)分阶段回读，并核对 `.ioc` 和生成代码。若生成结果改动了应保留的 NVIC 配置，沿用原白名单验收。目标引脚可独立合入时，按[保留基线配置的局部合入](references/verification.md#保留基线配置的局部合入)处理。
 
 ## 逐条执行与失败停止
 本技能的 [scripts/cubemx_guard.py](scripts/cubemx_guard.py) 通过 `MX>` 提示符与 CubeMX 交互。它每次只发送一条命令；遇到 `KO`、不唯一或无法识别的状态、期望文本不符、指定错误文本、超时或进程异常时停止发送后续命令。启动后会记录事件与原始日志；输入校验或创建日志失败时可能没有事件文件。它拒绝嵌套 `script` 和手动 `exit`；停止后不会回滚已经写出的文件。分享日志前检查其中的路径和敏感内容。
+
+已有工程传入 `--workspace`，使用快照中的 `working`，并把日志放在工程副本之外。控制器退出后在事件中记录 `workspace_diff`。若 `config load` 或 `project generate` 超时，查看 `timeout_stage` 和响应片段，再核对实际弹窗。CubeMX 可能在 NVIC 确认前就保存 `.ioc`。保留失败副本，从快照恢复到新目录后再重试。迁移、逐键差异与链接失败处理见[验收工作流](references/verification.md)。
 
 `--launch` 是 JSON 对象，包含 `argv` 字符串数组、可选 `cwd` 和 `env`；启动命令必须进入交互式 `-i`。`--plan` 是 JSON 数组，每项包含一条 `command`，可选 `expect`、`reject` 字符串数组和秒数 `timeout`。在同一会话加载临时副本、核对 MCU、导出修改前后引脚、设置并回读信号，全部成功后才生成；[F103 计划示例](references/f103-plan.md)展示具体命令，应替换为实际路径和用户要求。
 
@@ -45,7 +49,7 @@ description: "Use when STM32 work may change CubeMX-managed pins, peripheral ini
 $Python = '<本机 Python.exe 的绝对路径>'
 $SkillDir = '<本技能目录>'
 $TaskDir = '<临时目录>'
-& $Python "$SkillDir/scripts/cubemx_guard.py" --launch "$TaskDir/launch.json" --plan "$TaskDir/plan.json" --events "$TaskDir/events.json" --transcript "$TaskDir/transcript.log"
+& $Python "$SkillDir/scripts/cubemx_guard.py" --launch "$TaskDir/launch.json" --plan "$TaskDir/plan.json" --workspace "$TaskDir/transaction" --events "$TaskDir/events.json" --transcript "$TaskDir/transcript.log"
 if ($LASTEXITCODE -ne 0) { throw 'CubeMX command failed; inspect events and transcript' }
 ```
 
@@ -68,4 +72,4 @@ if ($LASTEXITCODE -ne 0) { throw 'CubeMX command failed; inspect events and tran
 - F4 离线探针的空目录生成日志包含重复拼接的绝对路径和 `sysmem.c`、`syscalls.c` 的 `FileNotFoundException`，但命令仍返回 `OK`；先检查文件是否确实生成。6.18.1 临时副本的字节码显示生成器将工程路径无条件拼在已是绝对路径的源码目录前；在临时副本修正后，首次生成和兼容构建通过，详见[探针记录](references/probe-record.md)。该补丁只覆盖探针条件，不是通用修复，也未安装到 CubeMX。相对工程路径则在本次探针中触发空路径根异常。`KeepUserCode=true` 不保证区外内容或其他文件不变。
 
 ## 证据与限制
-[探针记录](references/probe-record.md) 保存 F103、F407 的生成实验及 G0、L4 的配置回读结果；G0/L4 尚未验证代码生成、构建或实板，F4 构建使用临时生成器修正和工具链适配。
+[探针记录](references/probe-record.md) 保存 F103、F407 的生成实验及 G0、L4 的配置回读结果。G0/L4 尚未验证代码生成、构建或实板。F4 空目录探针的构建使用临时生成器修正和工具链适配。[F4 PA5 局部合入实测](references/verification.md#f4-仅合入-pa5-实测) 从留存的 `.ioc` 准备基线，通过了 ARM GCC/Ninja 的 Debug 链接。

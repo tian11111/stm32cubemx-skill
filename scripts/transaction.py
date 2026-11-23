@@ -4,8 +4,10 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -20,6 +22,8 @@ def digest(path):
 def scan(root):
     if not root.is_dir():
         raise ValueError('directory missing: ' + str(root))
+    if root.is_symlink() or getattr(root.lstat(), 'st_file_attributes', 0) & 0x400:
+        raise ValueError('links or reparse points are unsupported: ' + str(root))
     files = {}
     def fail(error):
         raise error
@@ -80,6 +84,46 @@ def restore(workspace, destination):
     return {'result': 'pass', 'destination': str(destination), 'limits': 'Restored to a new directory only; original project was not modified.'}
 
 
+def repair_linker_comment(workspace, filename):
+    root = workspace.resolve(strict=True)
+    relative = Path(filename)
+    if relative.is_absolute() or relative.drive or '..' in relative.parts or relative.suffix.lower() != '.ld':
+        raise ValueError('linker script must be a relative .ld path inside the project')
+    if relative.as_posix() not in compare(root)['modified']:
+        raise ValueError(f'expected a generated linker script changed from the baseline: {filename}')
+    target = root / 'working' / relative
+    original = (root / 'baseline' / relative).read_bytes()
+    generated = target.read_bytes()
+    before = original.splitlines(keepends=True)
+    after = generated.splitlines(keepends=True)
+    differences = [index for index, pair in enumerate(zip(before, after)) if pair[0] != pair[1]]
+    if len(before) != len(after) or len(differences) != 1:
+        raise ValueError(f'linker changes exceed the known stack comment truncation: {filename}')
+
+    line = differences[0]
+    assignment, marker, original_comment = before[line].partition(b'/*')
+    if (not re.fullmatch(rb'[ \t]*_Min_Stack_Size[ \t]*=[ \t]*(?:0[xX][0-9a-fA-F]+|[0-9]+)[ \t]*;[ \t]*',
+                         assignment)
+            or not marker or not original_comment.startswith(b' required amount of stack')
+            or b'*/' in original_comment
+            or line + 1 >= len(before) or not before[line + 1].rstrip().endswith(b'*/')
+            or after[line].rstrip(b'\r\n') != assignment + b'/* required amount of stack */'):
+        raise ValueError(f'linker change does not match the known stack comment truncation: {filename}:{line + 1}')
+
+    backup = root / (relative.name + '.before-repair')
+    with backup.open('xb') as output:
+        output.write(generated)
+    output = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
+    replacement = Path(output.name)
+    try:
+        with output:
+            output.write(original)
+        os.replace(replacement, target)
+    finally:
+        replacement.unlink(missing_ok=True)
+    return {'result': 'pass', 'file': str(target), 'backup': str(backup), 'line': line + 1}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='action', required=True)
@@ -91,14 +135,19 @@ def main():
     restore_p = sub.add_parser('restore')
     restore_p.add_argument('--workspace', required=True)
     restore_p.add_argument('--destination', required=True)
+    repair_p = sub.add_parser('repair-linker-comment', help='restore a proven truncated stack comment in working')
+    repair_p.add_argument('--workspace', required=True)
+    repair_p.add_argument('--file', required=True, help='relative linker script path')
     args = p.parse_args()
     try:
         if args.action == 'create':
             out = create(Path(args.source), Path(args.workspace))
         elif args.action == 'diff':
             out = compare(Path(args.workspace))
-        else:
+        elif args.action == 'restore':
             out = restore(Path(args.workspace), Path(args.destination))
+        else:
+            out = repair_linker_comment(Path(args.workspace), args.file)
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         out = {'result': 'error', 'error': str(exc)}
     print(json.dumps(out, ensure_ascii=False, indent=2))

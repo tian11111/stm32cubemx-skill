@@ -33,6 +33,11 @@ def properties(path):
     return result
 
 
+def ioc_changes(before, after):
+    return [{'key': key, 'before': before.get(key), 'after': after.get(key)}
+            for key in sorted(before.keys() | after.keys()) if before.get(key) != after.get(key)]
+
+
 MARKER = re.compile(r'^\s*(?://|/\*)\s*USER CODE\s+(BEGIN|END)\s+([^\r\n*]+?)\s*(?:\*/)?\s*$', re.M)
 
 
@@ -57,8 +62,8 @@ def user_blocks(path):
 
 def verify(root, spec, baseline=None):
     checks = []
-    def add(kind, name, ok, detail=''):
-        checks.append(dict(kind=kind, target=name, status='pass' if ok else 'fail', detail=detail))
+    def add(kind, name, ok, detail='', **evidence):
+        checks.append(dict(kind=kind, target=name, status='pass' if ok else 'fail', detail=detail, **evidence))
     ioc_name = spec['ioc']
     actual = properties(within(root, ioc_name))
     for key, value in spec.get('ioc_values', {}).items():
@@ -72,14 +77,29 @@ def verify(root, spec, baseline=None):
         text = path.read_text(encoding='utf-8-sig') if path.is_file() else ''
         text = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', ' ', text, flags=re.S)
         add('function', item['file'] + ':' + item['name'], bool(re.search(pattern, text)))
-    for prefix in spec.get('unchanged_ioc_prefixes', []):
+    prefixes = spec.get('unchanged_ioc_prefixes', [])
+    strict_ioc = 'allowed_ioc_changes' in spec
+    if baseline is not None and (prefixes or strict_ioc):
+        old = properties(within(baseline, ioc_name))
+        changes = ioc_changes(old, actual)
+    for prefix in prefixes:
         if baseline is None:
             add('ioc_unchanged', prefix, False, 'baseline required')
         else:
-            old = properties(within(baseline, ioc_name))
-            a = {k: v for k, v in actual.items() if k.startswith(prefix)}
-            b = {k: v for k, v in old.items() if k.startswith(prefix)}
-            add('ioc_unchanged', prefix, bool(a or b) and a == b, 'baseline comparison')
+            found = any(key.startswith(prefix) for key in (*old, *actual))
+            changed = [change for change in changes if change['key'].startswith(prefix)]
+            add('ioc_unchanged', prefix, found and not changed, 'baseline comparison', changes=changed)
+    if strict_ioc:
+        allowed = spec['allowed_ioc_changes']
+        if not isinstance(allowed, list) or not all(isinstance(key, str) and key for key in allowed):
+            raise ValueError('allowed_ioc_changes must be a list of nonempty exact property names')
+        if baseline is None:
+            add('ioc_allowed_changes', ioc_name, False, 'baseline required')
+        else:
+            allowed_keys = set(allowed)
+            unexpected = [change for change in changes if change['key'] not in allowed_keys]
+            add('ioc_allowed_changes', ioc_name, not unexpected, 'unlisted properties must match baseline',
+                changes=unexpected)
     for name in spec.get('user_code_files', []):
         if baseline is None:
             add('user_code', name, False, 'baseline required')

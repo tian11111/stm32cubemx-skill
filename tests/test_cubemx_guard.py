@@ -9,6 +9,7 @@ from pathlib import Path
 GUARD = Path(__file__).resolve().parents[1] / 'scripts' / 'cubemx_guard.py'
 FAKE = r'''
 import os, sys, time
+from pathlib import Path
 mode, record = sys.argv[1:]
 def emit(value):
     sys.stdout.buffer.write(value); sys.stdout.buffer.flush()
@@ -25,6 +26,11 @@ for line in sys.stdin:
         break
     if mode == 'exit':
         sys.exit(4)
+    if mode == 'modal':
+        if command == 'project generate':
+            Path('project.ioc').write_text('NVIC.DMA1_Channel1_IRQn=true\n')
+            emit(b'IP not ready for code generation: NVIC\r\n')
+        time.sleep(3)
     if mode == 'timeout':
         time.sleep(3)
     if mode == 'ko':
@@ -134,6 +140,50 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(data['result'], 'failed')
         self.assertIn('cwd', data['error'])
+        self.assertEqual(commands, [])
+
+    def test_snapshot_records_modal_timeout_and_partial_write(self):
+        for command, stage, modified in (
+            ('config load "project.ioc"', 'config_load', []),
+            ('project generate', 'project_generate', ['project.ioc']),
+        ):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory:
+                self.root = Path(directory)
+                self.fake = self.root / 'fake.py'
+                self.fake.write_text(FAKE, encoding='utf-8')
+                self.record = self.root / 'record.txt'
+                source = self.root / 'original'
+                source.mkdir()
+                settings = b'NVIC.DMA1_Channel1_IRQn=false\n'
+                (source / 'project.ioc').write_bytes(settings)
+                workspace = self.root / 'workspace'
+                subprocess.run([sys.executable, str(GUARD.with_name('transaction.py')), 'create',
+                                '--source', str(source), '--workspace', str(workspace)],
+                               capture_output=True, check=True, timeout=8)
+                result, data, commands = self.run_guard(
+                    mode='modal', plan=[{'command': command}, {'command': 'later'}],
+                    launch_extra={'cwd': str(workspace / 'working')}, args=('--workspace', str(workspace)))
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(data['timeout_stage'], stage)
+                self.assertEqual(data['workspace_diff']['modified'], modified)
+                self.assertEqual(commands, [command])
+                self.assertEqual((source / 'project.ioc').read_bytes(), settings)
+                self.assertEqual((workspace / 'baseline' / 'project.ioc').read_bytes(), settings)
+                if modified:
+                    self.assertIn('NVIC', data['steps'][-1]['response_tail'])
+
+    def test_workspace_audit_rejects_tampered_baseline_before_launch(self):
+        source = self.root / 'original'
+        source.mkdir()
+        (source / 'project.ioc').write_text('value=old\n')
+        workspace = self.root / 'workspace'
+        subprocess.run([sys.executable, str(GUARD.with_name('transaction.py')), 'create',
+                        '--source', str(source), '--workspace', str(workspace)],
+                       capture_output=True, check=True, timeout=8)
+        (workspace / 'baseline' / 'project.ioc').write_text('value=changed\n')
+        result, _, commands = self.run_guard(args=('--workspace', str(workspace)))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b'baseline changed', result.stderr)
         self.assertEqual(commands, [])
 
     def test_nonzero_exit_after_success_fails_run(self):

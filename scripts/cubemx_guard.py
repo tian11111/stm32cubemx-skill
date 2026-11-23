@@ -2,11 +2,15 @@
 """Run CubeMX interactive commands one at a time, stopping on ambiguous or failed replies."""
 import argparse, json, math, os, queue, re, subprocess, sys, threading, time
 from pathlib import Path
+from transaction import compare
 
 PROMPT = b'MX> '
 STATUS = re.compile(r'(?m)^\s*(?:\d+\s+)?(OK|KO)\s*$')
 
 class GuardError(Exception):
+    pass
+
+class PromptTimeout(GuardError):
     pass
 
 def valid_timeout(value):
@@ -23,6 +27,7 @@ def main():
     parser.add_argument('--plan', required=True, help='JSON array of command objects')
     parser.add_argument('--events', required=True, help='JSON result path')
     parser.add_argument('--transcript', required=True, help='raw combined output path')
+    parser.add_argument('--workspace', type=Path, help='transaction workspace to audit before launch and after exit')
     parser.add_argument('--startup-timeout', type=float, default=60)
     parser.add_argument('--step-timeout', type=float, default=60)
     parser.add_argument('--settle-seconds', type=float, default=0, help='optional quiet interval after prompts; cannot guarantee detection of later output')
@@ -61,6 +66,13 @@ def main():
     transcript_path = Path(opt.transcript)
     if out_path.resolve() == transcript_path.resolve() or out_path.exists() or transcript_path.exists():
         raise GuardError('events and transcript must be distinct new files')
+    if opt.workspace is not None:
+        opt.workspace = opt.workspace.resolve(strict=True)
+        compare(opt.workspace)
+        project_dirs = {opt.workspace / 'baseline', opt.workspace / 'working'}
+        for path in (out_path, transcript_path):
+            if project_dirs.intersection(path.resolve().parents):
+                raise GuardError('events and transcript must be outside baseline and working')
     q = queue.Queue()
     pending = bytearray()
     proc = None
@@ -96,12 +108,12 @@ def main():
                     while True:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
-                            raise GuardError('timeout waiting for prompt quiet interval')
+                            raise PromptTimeout('timeout waiting for prompt quiet interval')
                         try:
                             extra = q.get(timeout=min(opt.settle_seconds, remaining))
                         except queue.Empty:
                             if time.monotonic() >= deadline:
-                                raise GuardError('timeout waiting for prompt quiet interval')
+                                raise PromptTimeout('timeout waiting for prompt quiet interval')
                             break
                         if extra is None:
                             raise GuardError('process exited during prompt quiet interval')
@@ -118,11 +130,11 @@ def main():
                 return result.decode('utf-8', errors='replace')
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise GuardError('timeout waiting for MX>')
+                raise PromptTimeout('timeout waiting for MX>')
             try:
                 chunk = q.get(timeout=remaining)
             except queue.Empty as exc:
-                raise GuardError('timeout waiting for MX>') from exc
+                raise PromptTimeout('timeout waiting for MX>') from exc
             if chunk is None:
                 raise GuardError(f'process exited before prompt: {proc.poll()}')
             pending.extend(chunk)
@@ -164,7 +176,17 @@ def main():
         events['result'] = 'failed'
         events['error'] = str(exc)
         if events['steps'] and events['steps'][-1]['result'] == 'sent':
-            events['steps'][-1]['result'] = 'failed'
+            last = events['steps'][-1]
+            last['result'] = 'failed'
+            if isinstance(exc, PromptTimeout):
+                last['response_tail'] = pending[-2000:].decode('utf-8', errors='replace')
+                command = last['command'].lower().split()
+                if command[:2] == ['config', 'load']:
+                    events['timeout_stage'] = 'config_load'
+                    events['timeout_hint'] = 'Check for a CubeMX version or database migration dialog.'
+                elif command[:2] == ['project', 'generate']:
+                    events['timeout_stage'] = 'project_generate'
+                    events['timeout_hint'] = 'Check for a code-generation dialog (for example NVIC). The .ioc may already have been saved.'
         print('STOP', exc, flush=True)
     finally:
         if proc is not None and proc.poll() is None:
@@ -198,6 +220,13 @@ def main():
         if thread and thread.is_alive():
             events['result'] = 'failed'
             events['error'] = 'output reader did not terminate'
+        if opt.workspace is not None:
+            try:
+                events['workspace_diff'] = compare(opt.workspace)
+            except (OSError, ValueError, TypeError) as exc:
+                events['result'] = 'failed'
+                events['workspace_diff_error'] = str(exc)
+                events.setdefault('error', f'workspace audit failed: {exc}')
         with out_path.open('x', encoding='utf-8') as event_file:
             json.dump(events, event_file, ensure_ascii=False, indent=2)
     return 0 if events['result'] == 'passed' else 2
